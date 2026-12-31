@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Strada — Passo Sera | Changan UNI-V Photoreal Edition</title>
+  <meta name="description" content="Фотореалистичная браузерная 3D-гонка на WebGL2 в стиле Strada — Passo Sera с Changan UNI-V, мокрым асфальтом, объёмными лучами солнца и альпийским перевалом." />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='15' fill='%23111714' stroke='%23f5c678' stroke-width='2'/><rect x='5' y='15' width='22' height='3' rx='1.5' fill='%23ff3a28'/></svg>" />
+  <style>
+    :root {
+      --glass: rgba(10, 14, 15, 0.48);
+      --glass-strong: rgba(10, 14, 15, 0.72);
+      --border: rgba(255, 255, 255, 0.14);
+      --text: #f3f6f4;
+      --muted: rgba(226, 234, 230, 0.68);
+      --accent: #ff3a28;
+      --gold: #f5c678;
+    }
+
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
+
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      overflow: hidden; background: #0d120f; color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, Inter, Arial, sans-serif;
+    }
+
+    canvas#gl, canvas#fx {
+      position: fixed; inset: 0; width: 100%; height: 100%; display: block;
+    }
+    canvas#gl { z-index: 1; touch-action: none; }
+    canvas#fx { pointer-events: none; z-index: 3; }
+
+    /* Ultra-minimal Forza-style Top Pill Bar */
+    .topbar {
+      position: fixed; top: max(10px, env(safe-area-inset-top)); left: 10px; right: 10px;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; pointer-events: none; z-index: 20;
+    }
+
+    .pill {
+      pointer-events: auto;
+      background: var(--glass);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-radius: 999px;
+      padding: 4px 8px;
+      display: flex; align-items: center; gap: 4px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+    }
+
+    .brand {
+      padding: 6px 13px;
+      font-size: 11px; letter-spacing: 0.20em; font-weight: 800; text-transform: uppercase;
+      white-space: nowrap;
+    }
+    .brand em { font-style: normal; color: var(--gold); margin-left: 6px; font-weight: 700; opacity: 0.92; }
+
+    .controls-scroll {
+      max-width: calc(100vw - 120px);
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .controls-scroll::-webkit-scrollbar { display: none; }
+
+    button.cbtn {
+      appearance: none;
+      background: transparent;
+      color: var(--text);
+      border: 1px solid transparent;
+      border-radius: 999px;
+      padding: 5px 10px;
+      font-size: 11px; font-weight: 600;
+      letter-spacing: 0.02em;
+      cursor: pointer; white-space: nowrap;
+      transition: background 0.16s, border-color 0.16s, transform 0.1s;
+    }
+    button.cbtn:hover { background: rgba(255, 255, 255, 0.11); }
+    button.cbtn:active { transform: scale(0.95); }
+    button.cbtn.active { background: rgba(255, 58, 40, 0.24); border-color: rgba(255, 80, 60, 0.65); color: #fff; }
+
+    .sep { width: 1px; height: 16px; background: rgba(255,255,255,0.14); margin: 0 2px; flex-shrink: 0; }
+
+    .swatch {
+      width: 15px; height: 15px; border-radius: 50%; flex-shrink: 0;
+      border: 1.5px solid rgba(255,255,255,0.38);
+      cursor: pointer; padding: 0;
+      transition: transform 0.15s, border-color 0.15s;
+    }
+    .swatch:hover { transform: scale(1.12); }
+    .swatch.active { border-color: #fff; box-shadow: 0 0 0 2px var(--accent); transform: scale(1.14); }
+
+    /* Minimal Top-Right Telemetry badge (subtle FPS / Distance) */
+    .telemetry {
+      position: fixed; top: max(54px, calc(env(safe-area-inset-top) + 44px)); right: 14px;
+      z-index: 15; pointer-events: none;
+      display: flex; align-items: center; gap: 10px;
+      font-size: 10px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
+      color: rgba(240, 245, 242, 0.68);
+      text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Forza-style Bottom-Left Circular Minimap */
+    .minimap-wrap {
+      position: fixed; left: max(16px, env(safe-area-inset-left)); bottom: max(16px, env(safe-area-inset-bottom));
+      z-index: 15; pointer-events: none;
+      width: 96px; height: 96px; border-radius: 50%;
+      background: radial-gradient(circle at 50% 50%, rgba(12, 18, 16, 0.56) 0%, rgba(6, 10, 9, 0.74) 100%);
+      border: 1.5px solid rgba(255, 255, 255, 0.22);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      display: flex; align-items: center; justify-content: center;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.45), inset 0 0 20px rgba(0,0,0,0.35);
+      overflow: hidden;
+    }
+    .minimap-label {
+      position: absolute; bottom: 7px; left: 50%; transform: translateX(-50%);
+      font-size: 8px; font-weight: 800; letter-spacing: 0.16em;
+      color: rgba(245, 198, 120, 0.72);
+    }
+
+    /* Forza-style Bottom-Right Precision Circular Speedometer */
+    .dial-wrap {
+      position: fixed; right: max(16px, env(safe-area-inset-right)); bottom: max(16px, env(safe-area-inset-bottom));
+      z-index: 15; pointer-events: none;
+      width: 112px; height: 112px; border-radius: 50%;
+      background: radial-gradient(circle at 50% 42%, rgba(14, 20, 18, 0.52) 0%, rgba(6, 10, 9, 0.76) 100%);
+      border: 1.5px solid rgba(255, 255, 255, 0.22);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      box-shadow: 0 10px 32px rgba(0,0,0,0.48), inset 0 0 22px rgba(0,0,0,0.4);
+    }
+    .dial-svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .dial-speed {
+      font-family: ui-monospace, "SF Mono", Menlo, Monaco, monospace;
+      font-size: 34px; font-weight: 800; line-height: 0.95; letter-spacing: -0.04em;
+      font-variant-numeric: tabular-nums;
+      text-shadow: 0 2px 10px rgba(0, 0, 0, 0.5);
+      margin-top: 2px;
+    }
+    .dial-meta {
+      display: flex; align-items: center; gap: 6px; margin-top: 3px;
+      font-size: 9px; letter-spacing: 0.12em; color: var(--muted); font-weight: 700;
+    }
+    .dial-gear {
+      color: var(--gold); font-family: ui-monospace, monospace; font-size: 12px; font-weight: 900;
+      padding: 1px 5px; border-radius: 4px; background: rgba(245, 198, 120, 0.14);
+    }
+    .dial-gear.sport { color: #ff6a54; background: rgba(255, 58, 40, 0.22); }
+
+    /* Compact key hints on desktop */
+    .hints {
+      position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+      z-index: 12; pointer-events: none;
+      display: flex; align-items: center; gap: 10px;
+      font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
+      color: rgba(240, 245, 242, 0.55);
+      text-shadow: 0 1px 8px rgba(0,0,0,0.85);
+      transition: opacity 0.4s;
+    }
+    .kbd {
+      display: inline-block; padding: 2px 6px; border-radius: 4px;
+      background: rgba(255,255,255,0.10); border: 1px solid rgba(255,255,255,0.22);
+      color: #fff; font-family: ui-monospace, monospace; font-size: 9px; margin-right: 3px;
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed; top: 62px; left: 50%; transform: translateX(-50%) translateY(-8px);
+      background: var(--glass-strong); border: 1px solid rgba(245,198,120,0.45);
+      backdrop-filter: blur(12px);
+      color: #fff; font-size: 12px; font-weight: 700; letter-spacing: 0.04em;
+      padding: 6px 16px; border-radius: 999px;
+      opacity: 0; pointer-events: none;
+      transition: opacity 0.22s, transform 0.22s; z-index: 35;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    /* Cinematic Start Overlay */
+    #start-overlay {
+      position: fixed; inset: 0; z-index: 40;
+      display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+      padding: 13vh 20px 10vh 20px;
+      background: linear-gradient(180deg, rgba(8,12,10,0.24) 0%, rgba(8,12,10,0.02) 38%, rgba(8,12,10,0.12) 66%, rgba(6,9,8,0.78) 100%);
+      transition: opacity 0.45s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.45s;
+    }
+    #start-overlay.hidden { opacity: 0; visibility: hidden; pointer-events: none; }
+
+    .hero-head { text-align: center; }
+    .hero-kicker {
+      font-size: 11px; letter-spacing: 0.42em; text-transform: uppercase;
+      color: var(--gold); font-weight: 700; margin-bottom: 6px;
+      text-shadow: 0 2px 14px rgba(0,0,0,0.75);
+    }
+    .hero-title {
+      font-size: clamp(38px, 8.5vw, 76px);
+      font-weight: 900; letter-spacing: 0.14em; text-transform: uppercase;
+      font-style: italic; line-height: 0.96; margin: 0;
+      text-shadow: 0 8px 34px rgba(0,0,0,0.65), 0 2px 8px rgba(0,0,0,0.5);
+    }
+    .hero-sub {
+      font-size: 12px; letter-spacing: 0.28em; text-transform: uppercase;
+      color: rgba(242, 246, 244, 0.82); margin-top: 8px; font-weight: 600;
+      text-shadow: 0 2px 14px rgba(0,0,0,0.8);
+    }
+
+    .hero-actions { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+    #btn-start {
+      appearance: none;
+      padding: 14px 44px; border-radius: 999px;
+      border: 1px solid rgba(255,255,255,0.34);
+      background: linear-gradient(135deg, #ff4d36 0%, #d92616 100%);
+      color: #fff; font-size: 14px; font-weight: 800; letter-spacing: 0.18em; text-transform: uppercase;
+      cursor: pointer;
+      box-shadow: 0 12px 38px rgba(255, 58, 40, 0.45), inset 0 1px 0 rgba(255,255,255,0.35);
+      transition: transform 0.16s, box-shadow 0.16s;
+    }
+    #btn-start:hover { transform: scale(1.045); box-shadow: 0 16px 46px rgba(255, 58, 40, 0.6); }
+    #btn-start:active { transform: scale(0.97); }
+    .hero-meta {
+      font-size: 11px; letter-spacing: 0.10em; color: rgba(235, 242, 238, 0.72);
+      text-shadow: 0 1px 10px rgba(0,0,0,0.85);
+    }
+
+    /* Touch controls for Mobile / Android */
+    .touch-controls {
+      display: none; position: fixed; bottom: 126px; left: 12px; right: 12px;
+      justify-content: space-between; align-items: flex-end;
+      pointer-events: none; z-index: 25;
+    }
+    .touch-group { display: flex; gap: 8px; pointer-events: auto; align-items: flex-end; }
+    .tbtn {
+      width: 58px; height: 54px; border-radius: 16px;
+      background: rgba(10, 15, 14, 0.48);
+      border: 1px solid rgba(255,255,255,0.22);
+      color: #fff; font-size: 18px; font-weight: 800;
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      touch-action: none;
+      box-shadow: 0 6px 18px rgba(0,0,0,0.35);
+      transition: background 0.08s, transform 0.08s;
+    }
+    .tbtn.tall { height: 70px; width: 62px; }
+    .tbtn.gas { border-color: rgba(255, 88, 60, 0.45); }
+    .tbtn:active, .tbtn.pressed { background: rgba(255, 58, 40, 0.56); transform: scale(0.94); }
+
+    @media (max-width: 900px) {
+      .touch-controls { display: flex; }
+      .hints { display: none; }
+      .brand em { display: none; }
+      .dial-wrap { width: 92px; height: 92px; right: 12px; bottom: 12px; }
+      .dial-speed { font-size: 27px; }
+      .minimap-wrap { width: 78px; height: 78px; left: 12px; bottom: 12px; }
+      .minimap-label { display: none; }
+    }
+    @media (hover: none) and (pointer: coarse) {
+      .touch-controls { display: flex; }
+      .hints { display: none; }
+    }
+
+    #error-box {
+      display: none; position: fixed; inset: 20px; background: #1a1014; color: #ffb4ab;
+      border: 1px solid #ff5449; border-radius: 12px; padding: 20px; z-index: 999;
+      font-family: ui-monospace, monospace; white-space: pre-wrap; overflow: auto;
+    }
+  
+    .tbtn { background: rgba(30,30,30,.5); border: 1px solid rgba(255,255,255,.18); }
+    @media (max-width: 900px) {
+      .touch-controls { bottom: calc(96px + env(safe-area-inset-bottom, 0px)); left: 8px; right: 8px; }
+      .touch-group { gap: 6px; }
+      .touch-group:last-child { display: grid; grid-template-columns: repeat(3, 50px); justify-items: stretch; }
+      .touch-group:last-child .tbtn { width: auto; height: 48px; }
+      #t-brake { grid-column: 2; } #t-gas { grid-column: 3; }
+      .dial-wrap { width: 82px; height: 82px; right: 6px; bottom: calc(6px + env(safe-area-inset-bottom, 0px)); }
+      .minimap-wrap { width: 68px; height: 68px; left: 6px; bottom: calc(6px + env(safe-area-inset-bottom, 0px)); }
+    }
+      * { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+    #btn-engine { position: fixed; left: 50%; bottom: calc(10px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%);
+      width: 76px; height: 76px; border-radius: 50%; z-index: 30; display: none; cursor: pointer;
+      background: radial-gradient(circle, #2a2d31, #0d0e10); border: 3px solid #ff3a28; color: #fff;
+      font: 800 12px/1.35 Arial; white-space: pre-line !important; box-shadow: 0 0 16px rgba(255,58,40,.55); }
+    #btn-engine:active { transform: translateX(-50%) scale(.94); }
+    .tbtn.sport-on { background: #ff3a28; color: #fff !important; border-color: #ffb070; }
+    @media (orientation: landscape) and (max-height: 600px) {
+      .touch-controls { display: flex; bottom: calc(10px + env(safe-area-inset-bottom, 0px)); left: max(10px, env(safe-area-inset-left)); right: max(10px, env(safe-area-inset-right)); }
+      .touch-group:first-child .tbtn { width: 70px; height: 70px; }
+      .minimap-wrap { top: 62px; bottom: auto; left: max(10px, env(safe-area-inset-left)); width: 72px; height: 72px; }
+      .dial-wrap { left: calc(max(10px, env(safe-area-inset-left)) + 160px); right: auto; bottom: calc(6px + env(safe-area-inset-bottom, 0px)); width: 84px; height: 84px; }
+      #btn-start { padding-top: 10px; padding-bottom: 10px; }
+    }
+    /* маленькая кнопка запуска: отдельно, справа под верхней панелью */
+    #btn-engine { left: auto; right: max(10px, env(safe-area-inset-right)); bottom: auto; top: calc(92px + env(safe-area-inset-top, 0px));
+      width: 50px; height: 50px; border-width: 2px; font-size: 9px; line-height: 1.3; transform: none; box-shadow: 0 0 9px rgba(255,58,40,.5); }
+    #btn-engine:active { transform: scale(.92); }
+    /* педали газа и тормоза */
+    #t-gas, #t-brake { position: relative; font-size: 0 !important; overflow: hidden; border: 2px solid #c9ced6; box-shadow: 0 6px 0 #4a4f58, 0 10px 16px rgba(0,0,0,.45);
+      background: repeating-linear-gradient(180deg, transparent 0 9px, rgba(10,12,16,.75) 9px 13px), linear-gradient(105deg, #e6e9ee, #8d949f 45%, #c4c9d1 60%, #6b717c) !important; }
+    #t-gas::after, #t-brake::after { position: absolute; left: 0; right: 0; bottom: 0; padding: 3px 0; font: 900 10px system-ui; letter-spacing: .5px; color: #fff; text-align: center; }
+    #t-gas::after { content: "ГАЗ"; background: #178a45; }
+    #t-brake::after { content: "ТОРМОЗ"; background: #c62b22; }
+    #t-gas:active, #t-brake:active { transform: translateY(4px); box-shadow: 0 2px 0 #4a4f58; filter: brightness(.8); }
+    @media (max-width: 900px) {
+      .touch-group:last-child { grid-template-columns: repeat(3, 56px); align-items: end; }
+      .touch-group:last-child #t-gas { width: 50px; height: 92px; justify-self: center; border-radius: 12px 12px 18px 18px; }
+      .touch-group:last-child #t-brake { width: 56px; height: 64px; border-radius: 12px; }
+    }
+    @media (orientation: landscape) and (max-height: 600px) {
+      .touch-group:last-child #t-gas { height: 104px; width: 54px; }
+      .touch-group:last-child #t-brake { height: 74px; }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="gl"></canvas>
+  <canvas id="fx"></canvas>
+  <div id="toast" class="toast"></div>
+  <div id="error-box"></div>
+
+  <!-- Minimal Top Pill Bar -->
+  <div class="topbar">
+    <div class="pill brand">
+      STRADA <em>Passo Sera</em>
+    </div>
+
+    <div class="pill controls-scroll">
+      <button id="btn-sound" class="cbtn active" title="Звук">🔊</button>
+      <button id="btn-time" class="cbtn" title="Погода и время (T)">🌅 Рассвет</button>
+      <button id="btn-cam" class="cbtn" title="Камера (C)">🎥 Chase</button>
+      <button id="btn-wing" class="cbtn" title="Антикрыло (E)">✈️ Крыло</button>
+      <button id="btn-traffic" class="cbtn active" title="Трафик (R)">🚗 Трафик</button>
+      <button id="btn-quality" class="cbtn" title="Качество графики">⚖️ Баланс</button>
+      <button id="btn-gyro" class="cbtn" title="Управление наклоном">📱</button>
+      <button id="btn-full" class="cbtn" title="На весь экран">⛶</button>
+      <span class="sep"></span>
+      <button class="swatch active" data-color="0" style="background: linear-gradient(135deg,#9db8ae,#526b63)" title="Passo Sera Olive Grey"></button>
+      <button class="swatch" data-color="1" style="background: linear-gradient(135deg,#717b84,#3b4249)" title="Atomic Grey"></button>
+      <button class="swatch" data-color="2" style="background: linear-gradient(135deg,#eff2f5,#b6c0c9)" title="Pearl White"></button>
+      <button class="swatch" data-color="3" style="background: linear-gradient(135deg,#214c38,#0c1f16)" title="Alpine British Green"></button>
+      <button class="swatch" data-color="4" style="background: linear-gradient(135deg,#265cd4,#102a6e)" title="Cyber Blue"></button>
+      <button class="swatch" data-color="5" style="background: linear-gradient(135deg,#c92424,#6b0d0d)" title="Flame Red"></button>
+      <button class="swatch" data-color="6" style="background: linear-gradient(135deg,#23262c,#080a0d)" title="Obsidian Black"></button>
+    </div>
+  </div>
+
+  <div class="telemetry">
+    <span id="hud-dist">0.0 KM</span>
+    <span id="hud-fps">60 FPS</span>
+  </div>
+
+  <!-- Start Screen -->
+  <div id="start-overlay">
+    <div class="hero-head">
+      <div class="hero-kicker">Changan UNI-V • Photoreal WebGL2</div>
+      <h1 class="hero-title">PASSO SERA</h1>
+      <div class="hero-sub">Strada Alpina • Wet Forest Pass</div>
+    </div>
+    <div class="hero-actions">
+      <button id="btn-start">Поехали</button>
+      <div class="hero-meta">W/A/S/D • Shift — Sport+ • Space — Дрифт • Мышь — 360°</div>
+      <div class="hero-meta" style="font-size:9px;opacity:0.55;margin-top:-6px">3D: "Changan Uni-v" by MattDoesBlender (CC-BY-4.0)</div>
+    </div>
+  </div>
+
+  <!-- Touch Controls -->
+  <div class="touch-controls">
+    <div class="touch-group">
+      <button class="tbtn" id="t-left">◀</button>
+      <button class="tbtn" id="t-right">▶</button>
+    </div>
+    <div class="touch-group">
+      <button class="tbtn" id="t-drift" style="font-size:11px">DRFT</button>
+      <button class="tbtn" id="t-pops" style="font-size:10px;color:#ffb070">POPS</button>
+      <button class="tbtn" id="t-boost" style="font-size:10px;color:#ffd080">SPORT+</button>
+      <button class="tbtn" id="t-brake">▼</button>
+      <button class="tbtn tall gas" id="t-gas">▲</button>
+    </div>
+  </div>
+
+  <!-- Bottom-Left Circular Minimap -->
+  <div class="minimap-wrap">
+    <canvas id="minimap" width="192" height="192" style="width:100%;height:100%;"></canvas>
+    <span class="minimap-label">SERA</span>
+  </div>
+
+  <!-- Desktop Key Hints -->
+  <div class="hints" id="hints">
+    <span><span class="kbd">WASD</span> Руль / Газ</span>
+    <span><span class="kbd">Shift</span> S+ Буст</span>
+    <span><span class="kbd">Space</span> Дрифт</span>
+    <span><span class="kbd">C</span> Камера</span>
+    <span><span class="kbd">T</span> Погода</span>
+    <span><span class="kbd">E</span> Крыло</span>
+  </div>
+
+  <!-- Bottom-Right Precision Circular Speedometer -->
+  <div class="dial-wrap">
+    <svg class="dial-svg" viewBox="0 0 120 120" id="dial-svg">
+      <g transform="rotate(135 60 60)">
+        <circle cx="60" cy="60" r="50" fill="none" stroke="rgba(255,255,255,0.10)" stroke-width="5.5" stroke-dasharray="235.6 314.2" stroke-linecap="round" />
+        <circle id="rpm-redzone" cx="60" cy="60" r="50" fill="none" stroke="rgba(255,58,40,0.42)" stroke-width="5.5" stroke-dasharray="36 314.2" stroke-dashoffset="-199.6" stroke-linecap="round" />
+        <circle id="rpm-arc" cx="60" cy="60" r="50" fill="none" stroke="#f5c678" stroke-width="5.5" stroke-dasharray="0 314.2" stroke-linecap="round" />
+      </g>
+      <g id="dial-ticks" stroke="rgba(255,255,255,0.34)" stroke-width="1.2"></g>
+    </svg>
+    <div class="dial-speed" id="hud-speed">0</div>
+    <div class="dial-meta">
+      <span class="dial-gear" id="hud-gear">D1</span>
+      <span>KM/H</span>
+    </div>
+  </div>
+
+  
+  <script>
+  // Ассеты лежат в папке assets: замените файл с тем же именем, и игра возьмёт новый
+  const A = {};
+  const toB64 = buf => new Promise(ok => { const r = new FileReader(); r.onload = () => ok(r.result.split(",")[1]); r.readAsDataURL(new Blob([buf])); });
+  Promise.all(["engine_idle.wav", "engine_low.wav", "engine_high.wav", "engine_start.mp3", "bang_1.wav", "bang_2.wav", "bang_3.wav", "bang_4.wav", "bang_5.wav", "bang_6.wav", "bang_7.wav", "salon.jpg", "wheel.png"].map(async name => {
+    const r = await fetch("assets/" + name);
+    if (!r.ok) throw new Error("Нет файла assets/" + name);
+    A[name] = await toB64(await r.arrayBuffer());
+  })).then(() => { const s = document.createElement("script"); s.src = "game.js"; document.body.appendChild(s); })
+    .catch(e => document.body.insertAdjacentHTML("afterbegin", "<p style='position:fixed;z-index:99;top:10px;left:10px;color:#fff;background:#c00;padding:10px'>" + e.message + "</p>"));
+  </script>
+</body>
+</html>
