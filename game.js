@@ -1212,7 +1212,7 @@
     }
 
     // 6. Crisp European License Plate Texture ("VR 518 CS" Passo Sera tribute!)
-    function createPlateTex() {
+    function createPlateTex(text) {
       const c = document.createElement("canvas"); c.width = 512; c.height = 112;
       const ctx = c.getContext("2d");
       ctx.fillStyle = "#f2f4f0"; ctx.fillRect(0, 0, 512, 112);
@@ -1236,7 +1236,7 @@
       // Bold crisp registration
       ctx.fillStyle = "#14181a";
       ctx.font = "900 66px 'Arial Narrow', Arial, sans-serif";
-      ctx.fillText("VR 518 CS", 256, 80);
+      ctx.fillText(text, 256, 80);
       return uploadCanvasTex(c, false, false, true);
     }
 
@@ -1245,7 +1245,8 @@
     const barkTex = createBarkTex();
     const foliageTex = createFoliageTex();
     const signTex = createWarningSignTex();
-    const plateTex = createPlateTex();
+    const plateTex = createPlateTex("VR 518 CS");
+    const plateTex20 = createPlateTex("2.0 TURBO");
 
     // ==================== MESH BUILDER ====================
     class MB {
@@ -2044,6 +2045,179 @@
     }
     loadRealUniV();
 
+    // ==================== UNI-V 2.0 TURBO: ЗАГРУЗКА СВОЕЙ МОДЕЛИ (.glb) ====================
+    async function parseGlb(buf) {
+      const dv = new DataView(buf);
+      if (dv.getUint32(0, true) !== 0x46546C67) throw new Error("Это не файл .glb");
+      let json = null, bin = null;
+      for (let o = 12; o + 8 <= buf.byteLength;) {
+        const len = dv.getUint32(o, true), type = dv.getUint32(o + 4, true);
+        if (type === 0x4E4F534A) json = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, o + 8, len)));
+        else if (type === 0x004E4942) bin = buf.slice(o + 8, o + 8 + len);
+        o += 8 + len;
+      }
+      if (!json || !bin) throw new Error("Файл повреждён");
+      const need = (json.extensionsRequired || []).find(x => /draco|meshopt|basisu/i.test(x));
+      if (need) throw new Error("Модель сжата (" + need + "), сохраните без сжатия");
+      const COMP = { 5120: [1, "getInt8", 127], 5121: [1, "getUint8", 255], 5122: [2, "getInt16", 32767], 5123: [2, "getUint16", 65535], 5125: [4, "getUint32", 1], 5126: [4, "getFloat32", 1] };
+      const SIZE = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 };
+      const bdv = new DataView(bin);
+      const read = i => {
+        const a = json.accessors[i], n = SIZE[a.type], [bytes, get, max] = COMP[a.componentType], out = new Float64Array(a.count * n);
+        if (a.bufferView === undefined) return out;
+        const v = json.bufferViews[a.bufferView], start = (v.byteOffset || 0) + (a.byteOffset || 0), stride = v.byteStride || bytes * n;
+        for (let k = 0; k < a.count; k++) for (let c = 0; c < n; c++) {
+          const x = bdv[get](start + k * stride + c * bytes, true);
+          out[k * n + c] = a.normalized ? Math.max(-1, x / max) : x;
+        }
+        return out;
+      };
+      // текстуры цвета: берём цвет в каждой вершине
+      const images = {};
+      async function pixels(texIndex) {
+        const tex = json.textures[texIndex], src = tex.source ?? tex.extensions?.EXT_texture_webp?.source;
+        if (src === undefined || typeof createImageBitmap === "undefined") return null;
+        if (!(src in images)) images[src] = (async () => {
+          const im = json.images[src];
+          let blob;
+          if (im.bufferView !== undefined) { const v = json.bufferViews[im.bufferView]; blob = new Blob([new Uint8Array(bin, v.byteOffset || 0, v.byteLength)], { type: im.mimeType }); }
+          else if (/^data:/.test(im.uri || "")) blob = await (await fetch(im.uri)).blob();
+          else return null;
+          const bmp = await createImageBitmap(blob), k = Math.min(1, 1024 / Math.max(bmp.width, bmp.height));
+          const cv = document.createElement("canvas"); cv.width = Math.max(1, Math.round(bmp.width * k)); cv.height = Math.max(1, Math.round(bmp.height * k));
+          const cx = cv.getContext("2d", { willReadFrequently: true }); cx.drawImage(bmp, 0, 0, cv.width, cv.height);
+          return cx.getImageData(0, 0, cv.width, cv.height);
+        })().catch(() => null);
+        return images[src];
+      }
+      const mul = (a, b) => { const o = new Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3]; return o; };
+      const local = n => {
+        if (n.matrix) return n.matrix;
+        const [x, y, z, w] = n.rotation || [0, 0, 0, 1], [sx, sy, sz] = n.scale || [1, 1, 1], [tx, ty, tz] = n.translation || [0, 0, 0];
+        return [(1 - 2 * (y * y + z * z)) * sx, 2 * (x * y + z * w) * sx, 2 * (x * z - y * w) * sx, 0,
+          2 * (x * y - z * w) * sy, (1 - 2 * (x * x + z * z)) * sy, 2 * (y * z + x * w) * sy, 0,
+          2 * (x * z + y * w) * sz, 2 * (y * z - x * w) * sz, (1 - 2 * (x * x + y * y)) * sz, 0, tx, ty, tz, 1];
+      };
+      const pos = [], nrm = [], col = [], mat = [], idx = [];
+      const addPrim = async (prim, M, name) => {
+        if ((prim.mode ?? 4) !== 4 || prim.attributes.POSITION === undefined) return;
+        const P = read(prim.attributes.POSITION), count = P.length / 3;
+        const N = prim.attributes.NORMAL !== undefined ? read(prim.attributes.NORMAL) : null;
+        const I = prim.indices !== undefined ? read(prim.indices) : Float64Array.from({ length: count }, (_, i) => i);
+        const m = json.materials?.[prim.material] || {}, pbr = m.pbrMetallicRoughness || {};
+        const f = pbr.baseColorFactor || [1, 1, 1, 1];
+        const label = ((m.name || "") + " " + name).toLowerCase();
+        let kind = 1;
+        if (/glass|window|windshield|стекл/.test(label) || m.alphaMode === "BLEND") kind = 2;
+        else if (/tire|tyre|rubber|шин/.test(label)) kind = 4;
+        else if (/head.?light|tail.?light|lamp|led|фар/.test(label) || (m.emissiveFactor || []).some(x => x > 0.2)) kind = 5;
+        else if (/paint|body|carpaint|кузов|краск/.test(label)) kind = 0;
+        else if (/chrome|rim|alloy|wheel|disc|brake|exhaust/.test(label)) kind = 3;
+        const uvSet = pbr.baseColorTexture?.texCoord || 0, uvAcc = prim.attributes["TEXCOORD_" + uvSet];
+        const img = pbr.baseColorTexture && uvAcc !== undefined ? await pixels(pbr.baseColorTexture.index) : null;
+        const UV = img ? read(uvAcc) : null, base = pos.length / 3;
+        // матрица нормалей = алгебраические дополнения
+        const c = [M[5] * M[10] - M[6] * M[9], M[6] * M[8] - M[4] * M[10], M[4] * M[9] - M[5] * M[8],
+          M[2] * M[9] - M[1] * M[10], M[0] * M[10] - M[2] * M[8], M[1] * M[8] - M[0] * M[9],
+          M[1] * M[6] - M[2] * M[5], M[2] * M[4] - M[0] * M[6], M[0] * M[5] - M[1] * M[4]];
+        const det = M[0] * c[0] + M[1] * c[1] + M[2] * c[2], flip = det < 0 ? -1 : 1;
+        for (let i = 0; i < count; i++) {
+          const x = P[i * 3], y = P[i * 3 + 1], z = P[i * 3 + 2];
+          pos.push(M[0] * x + M[4] * y + M[8] * z + M[12], M[1] * x + M[5] * y + M[9] * z + M[13], M[2] * x + M[6] * y + M[10] * z + M[14]);
+          if (N) {
+            const a = N[i * 3], b = N[i * 3 + 1], d = N[i * 3 + 2];
+            const nx = c[0] * a + c[1] * b + c[2] * d, ny = c[3] * a + c[4] * b + c[5] * d, nz = c[6] * a + c[7] * b + c[8] * d;
+            const l = (Math.hypot(nx, ny, nz) || 1) * flip;
+            nrm.push(nx / l, ny / l, nz / l);
+          } else nrm.push(0, 0, 0);
+          let r = f[0], g = f[1], b = f[2];
+          if (img) {
+            const u = UV[i * 2] - Math.floor(UV[i * 2]), v = UV[i * 2 + 1] - Math.floor(UV[i * 2 + 1]);
+            const o = (Math.min(img.height - 1, Math.floor(v * img.height)) * img.width + Math.min(img.width - 1, Math.floor(u * img.width))) * 4;
+            r *= Math.pow(img.data[o] / 255, 2.2); g *= Math.pow(img.data[o + 1] / 255, 2.2); b *= Math.pow(img.data[o + 2] / 255, 2.2);
+          }
+          // альфа 1 у кузова: тогда работают кнопки выбора цвета
+          col.push(r, g, b, kind === 0 ? 1 : 0.9); mat.push(kind);
+        }
+        for (let i = 0; i + 2 < I.length; i += 3) {
+          const a = base + I[i], b = base + I[i + 1], d = base + I[i + 2];
+          idx.push(a, flip > 0 ? b : d, flip > 0 ? d : b);
+          if (!N) {
+            const u = [0, 1, 2].map(k => pos[b * 3 + k] - pos[a * 3 + k]), v = [0, 1, 2].map(k => pos[d * 3 + k] - pos[a * 3 + k]);
+            const n = [(u[1] * v[2] - u[2] * v[1]) * flip, (u[2] * v[0] - u[0] * v[2]) * flip, (u[0] * v[1] - u[1] * v[0]) * flip];
+            for (const j of [a, b, d]) for (let k = 0; k < 3; k++) nrm[j * 3 + k] += n[k];
+          }
+        }
+      };
+      const walk = async (i, parent, depth) => {
+        const n = json.nodes[i], M = mul(parent, local(n));
+        if (n.mesh !== undefined) for (const p of json.meshes[n.mesh].primitives) await addPrim(p, M, (n.name || "") + " " + (json.meshes[n.mesh].name || ""));
+        if (depth < 64) for (const c of n.children || []) await walk(c, M, depth + 1);
+      };
+      const roots = json.scenes?.[json.scene || 0]?.nodes || json.nodes.map((_, i) => i);
+      for (const r of roots) await walk(r, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], 0);
+      if (!idx.length) throw new Error("В модели нет треугольников");
+      // подгоняем под игру: длина 4.7 м вдоль дороги, колёса на асфальте, по центру
+      const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < pos.length; i++) { const k = i % 3; if (pos[i] < lo[k]) lo[k] = pos[i]; if (pos[i] > hi[k]) hi[k] = pos[i]; }
+      const turn = hi[0] - lo[0] > hi[2] - lo[2];
+      const s = 4.7 / (Math.max(hi[0] - lo[0], hi[2] - lo[2]) || 1), cx = (lo[0] + hi[0]) / 2, cz = (lo[2] + hi[2]) / 2;
+      for (let i = 0; i < pos.length; i += 3) {
+        const x = (pos[i] - cx) * s, z = (pos[i + 2] - cz) * s;
+        pos[i] = turn ? z : x; pos[i + 1] = (pos[i + 1] - lo[1]) * s; pos[i + 2] = turn ? -x : z;
+        let nx = nrm[i], ny = nrm[i + 1], nz = nrm[i + 2]; const l = Math.hypot(nx, ny, nz) || 1;
+        nrm[i] = (turn ? nz : nx) / l; nrm[i + 1] = ny / l; nrm[i + 2] = (turn ? -nx : nz) / l;
+      }
+      return { pos, nrm, col, mat, idx };
+    }
+
+    const car20 = { mesh: null, turned: false };
+    try { car20.turned = localStorage.getItem("car20-turn") === "1"; } catch (_) {}
+
+    function store20(save) {
+      return new Promise(done => {
+        try {
+          const open = indexedDB.open("univ20", 1);
+          open.onupgradeneeded = () => open.result.createObjectStore("m");
+          open.onerror = () => done(null);
+          open.onsuccess = () => {
+            const os = open.result.transaction("m", save ? "readwrite" : "readonly").objectStore("m");
+            const q = save ? os.put(save, "glb") : os.get("glb");
+            q.onsuccess = () => done(save ? null : q.result || null);
+            q.onerror = () => done(null);
+          };
+        } catch (e) { done(null); }
+      });
+    }
+    function uploadGlb(d) {
+      const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+      const ab = (loc, data, size) => {
+        const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+      };
+      ab(0, d.pos, 3); ab(1, d.nrm, 3); ab(3, d.col, 4); ab(4, d.mat, 1);
+      const e = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, e);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(d.idx), gl.STATIC_DRAW);
+      gl.bindVertexArray(null);
+      return { vao, count: d.idx.length, type: gl.UNSIGNED_INT };
+    }
+    // given — выбранный файл; иначе память телефона или assets/uni_v_20.glb
+    async function load20(given) {
+      try {
+        let buf = given || await store20();
+        if (!buf) { const r = await fetch("assets/uni_v_20.glb").catch(() => null); if (r && r.ok) buf = await r.arrayBuffer(); }
+        if (!buf) return false;
+        car20.mesh = uploadGlb(await parseGlb(buf));
+        if (given) store20(given);
+        return true;
+      } catch (e) {
+        console.warn("UNI-V 2.0 model failed", e);
+        if (given) alert("Модель не загрузилась: " + e.message);
+        return false;
+      }
+    }
+
     // ==================== PROCEDURAL AUDIO ENGINE (Turbocharged Inline-6 + Wet Tires + Rain) ====================
     const UNIV_IDLE = A["engine_idle.wav"];
     const UNIV_LOW = A["engine_low.wav"];
@@ -2200,7 +2374,7 @@
         set(this.hp.frequency, on ? 20 : 120);
         this.drive.curve = Float32Array.from({ length: 1025 }, (_, i) => { const x = i / 512 - 1; return on ? Math.tanh(x * 1.8) : x; });
       }
-      update(rpm, thr, kmh, boost, drift, wetness, rain) {
+      update(rpm, thr, kmh, boost, drift, wetness, rain, spool = 0) {
         if (!this.started || !this.enabled) return;
         const n = this.ctx.currentTime;
         const f = 34 + (rpm / 7200) * 182;
@@ -2222,9 +2396,9 @@
         this.ef.frequency.setTargetAtTime(220 + thr * 620 + (rpm / 7200) * 1050 + (boost ? 680 : 0), n, 0.05);
         this.eg.gain.setTargetAtTime(this.load ? 0 : 0.11 + thr * 0.16 + (boost ? 0.10 : 0), n, 0.05);
 
-        const sp = clamp((rpm - 2200) / 4800, 0, 1) * (thr * 0.55 + (boost ? 0.55 : 0));
-        this.to.frequency.setTargetAtTime(1050 + sp * 2800, n, 0.08);
-        this.tg.gain.setTargetAtTime(this.load ? 0 : sp * 0.032, n, 0.08);
+        const sp = spool * (boost ? 1.25 : 1); // свист турбины
+        this.to.frequency.setTargetAtTime(1400 + spool * 2600 + rpm * 0.12, n, 0.12);
+        this.tg.gain.setTargetAtTime(sp * sp * 0.045, n, 0.08);
 
         const sn = clamp(kmh / 240, 0, 1);
         this.wf.frequency.setTargetAtTime(340 + sn * 1550 + wetness * 320, n, 0.08);
@@ -2232,6 +2406,19 @@
 
         this.sg.gain.setTargetAtTime(drift ? clamp(sn * 0.11, 0, 0.10) : 0, n, 0.04);
         this.rg.gain.setTargetAtTime(rain * 0.015, n, 0.25);
+      }
+      // Сброс давления: "пшшш" перепускного клапана
+      blowOff(power) {
+        if (!this.started || !this.enabled) return;
+        const n = this.ctx.currentTime;
+        if (n < (this.bovUntil || 0)) return;
+        this.bovUntil = n + 0.35;
+        const s = this.ctx.createBufferSource(); s.buffer = this.noise;
+        const f = this.ctx.createBiquadFilter(); f.type = "bandpass"; f.Q.value = 1.4;
+        f.frequency.setValueAtTime(4200, n); f.frequency.exponentialRampToValueAtTime(1100, n + 0.32);
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.001, n); g.gain.exponentialRampToValueAtTime(0.32 * power, n + 0.02); g.gain.exponentialRampToValueAtTime(0.001, n + 0.34);
+        s.connect(f).connect(g).connect(this.master); s.start(n); s.stop(n + 0.36);
       }
       // Свист пролетающей мимо машины; side: -1 слева, 1 справа
       whoosh(side, power) {
@@ -2406,6 +2593,9 @@
     const elDist = document.getElementById("hud-dist");
     const elFps = document.getElementById("hud-fps");
     const elToast = document.getElementById("toast");
+    const elBoost = document.createElement("div");
+    elBoost.style.cssText = "position:absolute;left:50%;bottom:5px;transform:translateX(-50%);white-space:nowrap;font:800 8px system-ui;color:#f5c678;text-shadow:0 1px 6px #000";
+    document.querySelector(".dial-wrap").appendChild(elBoost);
 
     function toast(t) { elToast.textContent = t; elToast.classList.add("show"); state.toastT = 1.8; }
     function haptic(ms) { if (navigator.vibrate) try { navigator.vibrate(ms); } catch (_) {} }
@@ -2550,6 +2740,43 @@
       b.classList.add("active");
       state.paintIdx = +b.dataset.color;
     }));
+
+    // ==================== ДВЕ МАШИНЫ: UNI-V и UNI-V 2.0 TURBO ====================
+    const bCar = document.createElement("button"); bCar.className = "cbtn";
+    const bTurn = document.createElement("button"); bTurn.className = "cbtn"; bTurn.textContent = "↻ Развернуть";
+    document.getElementById("btn-sound").before(bCar, bTurn);
+    const pick20 = document.createElement("label");
+    pick20.style.cssText = "display:block;width:fit-content;margin:8px auto 0;padding:11px 20px;border-radius:30px;border:1px solid #f5c678;color:#f5c678;font:600 14px system-ui;cursor:pointer";
+    const pick20Text = document.createTextNode("Загрузить модель UNI-V 2.0 (.glb)");
+    const pick20Input = document.createElement("input"); pick20Input.type = "file"; pick20Input.style.display = "none";
+    pick20.append(pick20Text, pick20Input);
+    document.getElementById("btn-start").after(pick20);
+    function setCar(n) {
+      state.car = n;
+      try { localStorage.setItem("car", n); } catch (_) {}
+      bCar.textContent = n ? "🚘 2.0 TURBO" : "🚘 UNI-V";
+      bTurn.style.display = n && car20.mesh ? "" : "none";
+      elBoost.style.display = n ? "block" : "none";
+      document.querySelector(".hero-kicker").textContent = n ? "Changan UNI-V 2.0 TURBO • 233 л.с." : "Changan UNI-V • Photoreal WebGL2";
+    }
+    bCar.addEventListener("click", () => { setCar(state.car ? 0 : 1); toast(state.car ? "UNI-V 2.0 TURBO" : "UNI-V"); });
+    bTurn.addEventListener("click", () => {
+      car20.turned = !car20.turned;
+      try { localStorage.setItem("car20-turn", car20.turned ? "1" : "0"); } catch (_) {}
+    });
+    pick20Input.addEventListener("change", async () => {
+      const f = pick20Input.files[0];
+      if (!f) return;
+      pick20Text.textContent = "Загружаю модель…";
+      const ok = await load20(await f.arrayBuffer());
+      pick20Text.textContent = ok ? "Модель 2.0 загружена ✓ (заменить)" : "Загрузить модель UNI-V 2.0 (.glb)";
+      pick20Input.value = "";
+      if (ok) setCar(1);
+    });
+    let savedCar = 1;
+    try { savedCar = localStorage.getItem("car") === "0" ? 0 : 1; } catch (_) {}
+    setCar(savedCar);
+    load20().then(ok => { if (ok) { pick20Text.textContent = "Модель 2.0 загружена ✓ (заменить)"; setCar(state.car); } });
 
     // Touch/mouse orbit drag in 360° mode (or any drag switches nicely)
     canvas.addEventListener("pointerdown", e => {
@@ -2915,8 +3142,8 @@
           }
         }
         // в дождь отражается и сам автомобиль, даже запасной без модели
-        const car = realCar.ready ? [realCar.body, realCar.taillights, realCar.headlights] : [meshes.vehicles[0]];
-        const mir = mat4.mul(mat4.tr(state.carX, 0.035, 0), mat4.mul(mat4.sc(1, -1, 1), mat4.ry(state.yaw)));
+        const car = state.car ? [car20.mesh || meshes.body] : realCar.ready ? [realCar.body, realCar.taillights, realCar.headlights] : [meshes.vehicles[0]];
+        const mir = mat4.mul(mat4.tr(state.carX, 0.035, 0), mat4.mul(mat4.sc(1, -1, 1), mat4.ry(state.yaw + (state.car && car20.mesh && car20.turned ? Math.PI : 0))));
         if (state.camIdx !== 2) {
           gl.depthFunc(gl.GREATER);
           car.forEach((mesh, i) => drawBlend(mesh, mir, true, i && state.lampsOn() ? 4.0 : 1.0, i ? 0.5 : 0.2, false));
@@ -3054,7 +3281,7 @@
         const bs = sR - sL;
         state.steer = lerp(state.steer, (state.gyro && bs === 0) ? state.gyroSteer : bs, dt * 5.0);
         state.boosting = boost && (gas || state.speedMs > 9);
-        const maxMs = state.boosting ? 59 : 57; // около 205–212 км/ч
+        const maxMs = state.car ? 59.8 : state.boosting ? 59 : 57; // 2.0T: 215 км/ч
         // Launch Control: стоим, держим тормоз и газ, потом отпускаем тормоз
         const wasLaunch = state.launch;
         state.launch = !!(throttle && brake && Math.abs(state.speedMs) < 3);
@@ -3072,9 +3299,9 @@
         } else if (state.speedMs < 0) {
           state.speedMs = Math.min(0, state.speedMs + (brake ? 14 : 2.5) * dt);
         } else if (throttle) {
-          // Физика: масса 1500 кг, около 124 кВт на колёсах, воздух и качение. 0–100 ≈ 7 с
-          const v = state.speedMs, M = 1500;
-          const power = 124000 * (state.boosting ? (state.nitro > 0 ? 1.3 : 1.05) : 1) * (state.launchT > 0 ? 1.08 : 1);
+          // UNI-V 2.0T: 1505 кг, 171 кВт (233 л.с.), около 150 кВт на колёсах
+          const v = state.speedMs, M = state.car ? 1505 : 1500;
+          const power = (state.car ? 150000 * (0.8 + 0.2 * (state.spool || 0)) : 124000) * (state.boosting ? (state.nitro > 0 ? 1.3 : 1.05) : 1) * (state.launchT > 0 ? 1.08 : 1);
           // внизу разгон ограничен сцеплением передних колёс (~0,5 g)
           const drive = Math.min(M * 5.0, power / Math.max(v, 1)) * ((state.shiftT || 0) > 0 ? 0.15 : 1);
           state.speedMs = Math.min(maxMs, v + (drive - 0.38 * v * v - 180) / M * dt);
@@ -3113,6 +3340,13 @@
         if (Math.floor(state.roadZ / 24) !== state.joint) { state.joint = Math.floor(state.roadZ / 24); state.heaveV = (state.heaveV || 0) - 0.09 * clamp(state.speedMs / 40, 0, 1); }
         spring("heave", "heaveV", -Math.abs(state.accZ) * 0.0006);
       }
+
+      // Турбина: раскручивается под газом, быстро сбрасывает давление
+      const spoolT = !state.car ? 0 : state.launch && !state.parked ? 1 : throttle && !(state.shiftT > 0) ? clamp((state.rpm - 1200) / 2000, 0, 1) : 0;
+      if (state.prevThr && !throttle && (state.spool || 0) > 0.55) sound.blowOff(state.spool);
+      state.spool = lerp(state.spool || 0, spoolT, Math.min(1, dt * (spoolT > (state.spool || 0) ? 2.6 : 7)));
+      elBoost.textContent = (state.spool * 1.2).toFixed(1) + " bar";
+      elBoost.style.color = state.spool > 0.85 ? "#ff6a54" : "#f5c678";
 
       const dz = state.speedMs * dt;
       state.roadZ += dz;
@@ -3200,7 +3434,7 @@
       let ng = 1; for (let g = 1; g <= 7; g++) if (kmh >= gr[g - 1]) ng = g;
       // вниз переключаем только с запасом, чтобы коробка не прыгала между передачами
       if (ng < state.gear && kmh > gr[state.gear - 1] - 8) ng = state.gear;
-      if (state.started && ng > state.gear && state.speedMs > 8) { state.shiftT = 0.22; if (!sound.sport) sound.pop(state.boosting); if (sound.sport) setTimeout(() => sound.bang(), 60); haptic(10); if (state.boosting) state.flame = 0.2; }
+      if (state.started && ng > state.gear && state.speedMs > 8) { if ((state.spool || 0) > 0.6) sound.blowOff(state.spool * 0.7); state.shiftT = 0.22; if (!sound.sport) sound.pop(state.boosting); if (sound.sport) setTimeout(() => sound.bang(), 60); haptic(10); if (state.boosting) state.flame = 0.2; }
       state.shiftT = Math.max(0, (state.shiftT || 0) - dt);
       state.gear = ng;
       const gF = clamp((kmh - gr[ng - 1]) / (gr[ng] - gr[ng - 1]), 0, 1);
@@ -3233,7 +3467,7 @@
       state.wingLift = lerp(state.wingLift, wingUp ? 1 : 0, dt * 4.2);
 
       const tp = mixTime();
-      if (state.started && state.eng !== "off" && ready && (!state.parked || state.eng === "on")) sound.update(state.rpm, throttle && !(state.shiftT > 0) ? 1 : 0, kmh, state.boosting, state.drifting, tp.wetness, tp.rain);
+      if (state.started && state.eng !== "off" && ready && (!state.parked || state.eng === "on")) sound.update(state.rpm, throttle && !(state.shiftT > 0) ? 1 : 0, kmh, state.boosting, state.drifting, tp.wetness, tp.rain, state.spool);
       if (state.toastT > 0) { state.toastT -= dt; if (state.toastT <= 0) elToast.classList.remove("show"); }
 
       // ==================== RENDER PASS 1: HDR SCENE ====================
@@ -3333,7 +3567,7 @@
       bindTex(2, U.uRockTex, rockTex);
       bindTex(3, U.uFoliageTex, foliageTex);
       bindTex(4, U.uSignTex, signTex);
-      bindTex(5, U.uPlateTex, plateTex);
+      bindTex(5, U.uPlateTex, state.car ? plateTex20 : plateTex);
       bindTex(6, U.uBarkTex, barkTex);
 
       // шоссе начинается там, где кончается парковка
@@ -3459,7 +3693,7 @@
       if (state.camIdx !== 2) {
         const carM = mat4.mul(mat4.tr(state.carX, 0.012, 0), mat4.ry(state.yaw));
         const bodyM = mat4.mul(mat4.mul(mat4.mul(mat4.mul(carM, mat4.tr(0, 0.5 + (state.heave || 0), 0)), mat4.rz(state.roll)), mat4.rx(state.pitch)), mat4.tr(0, -0.5, 0));
-        if (realCar.ready && !state.parked && tp.wetness <= 0.7) {
+        if (!state.car && realCar.ready && !state.parked && tp.wetness <= 0.7) {
           // зеркальная копия видна только там, где асфальт лежит перед ней
           const mir = mat4.mul(mat4.tr(0, 0.03, 0), mat4.mul(mat4.sc(1, -1, 1), bodyM));
           gl.depthFunc(gl.GREATER);
@@ -3468,8 +3702,12 @@
           drawBlend(realCar.headlights, mir, !state.parked, lightsOn ? 3.0 : 0.1, 0.35, false);
           gl.depthFunc(gl.LESS);
         }
-        if (!realCar.ready) drawMesh(meshes.vehicles[0], bodyM, true, 3.0); // запасная машина без модели
-        if (realCar.ready) {
+        if (state.car && car20.mesh) {
+          // своя модель 2.0
+          drawMesh(car20.mesh, car20.turned ? mat4.mul(bodyM, mat4.ry(Math.PI)) : bodyM, true, lightsOn ? 3.6 : 0.4);
+        } else if (!state.car && !realCar.ready) {
+          drawMesh(meshes.vehicles[0], bodyM, true, 3.0); // запасная машина без модели
+        } else if (!state.car) {
           drawMesh(realCar.body, bodyM, true, 1.0);
           drawMesh(realCar.plate, bodyM, true, 1.0);
           // Real Changan UNI-V continuous red LED taillight bar + center brake + F1 diffuser lamp!
